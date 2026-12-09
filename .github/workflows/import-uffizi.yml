@@ -1,0 +1,57 @@
+name: Import UFFIZI media
+
+on:
+  push:
+    branches: [uffizi-import]
+  create:
+
+jobs:
+  import:
+    if: github.ref == 'refs/heads/uffizi-import'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Download and verify the original photos and videos
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from hashlib import sha256
+          from pathlib import Path
+          from subprocess import run
+          from urllib.parse import quote
+
+          origin = "https://uffizi-creative-test-liza.blastcorparate.chatgpt.site"
+          manifest = Path("uffizi-media.sha256").read_text().splitlines()
+
+          def download(entry):
+              digest, name = entry.split("  ", 1)
+              target = Path(name)
+              target.parent.mkdir(parents=True, exist_ok=True)
+              run(["curl", "--fail", "--silent", "--show-error", "--retry", "3",
+                   "--max-time", "120", "--output", str(target),
+                   f"{origin}/{quote(name)}"], check=True)
+              if sha256(target.read_bytes()).hexdigest() != digest:
+                  raise ValueError(f"Original file checksum changed: {name}")
+
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              list(pool.map(download, manifest))
+          print(f"Verified {len(manifest)} media files")
+          PY
+      - name: Commit the complete static site to main
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=1 origin main
+          base_sha="$(git rev-parse FETCH_HEAD)"
+          test "$base_sha" = ee75467221b9baa83a75a4b66bbe15792ea23625
+
+          git rm .github/workflows/import-uffizi.yml uffizi-media.sha256
+          git add media/
+          tree="$(git write-tree)"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          commit="$(git commit-tree "$tree" -p "$base_sha" -m 'Migrate UFFIZI from ChatGPT Sites')"
+          git push origin "$commit:refs/heads/main"
